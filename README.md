@@ -1,68 +1,84 @@
-# 🚀 TaskPilot
+# TaskPilot
 
-**TaskPilot** is a minimal, full-stack task manager application for teams create using Rovodev as vibe coded application. Built with **React**, **FastAPI**, and **PostgreSQL**, it supports user authentication, project-based task management, and collaborative task assignments.
+TaskPilot is a full-stack project and task manager built with React, FastAPI, and PostgreSQL. It provides authenticated project and task management with a Kanban board and a grid view.
 
-## 🧩 Features
+## Features
 
-- 🔐 User Authentication (JWT-based)
-- 📁 Project and Task Management
-- 👥 Assign tasks to team members
-- ✅ Mark tasks as completed
-- 🗂 Filter tasks by project or status
-- 📦 Multi-stage Docker build
-- 🐳 Docker Compose setup for dev & prod
+- Register and sign in with an email address or username.
+- Create projects and manage tasks, priorities, statuses, and due dates.
+- Organize work in Kanban or grid view; drag tasks between statuses.
+- Switch between light and dark themes; the preference is saved in the browser.
+- Hear a short sound when a task is moved to In Progress or Completed (browser audio must be enabled).
+- Check service health and readiness, trace requests with request IDs, and scrape Prometheus metrics.
+- Run the development stack with Docker Compose or build the production image with Docker.
 
-## 🛠️ Tech Stack
+## Tech Stack
 
-| Layer        | Tech                           |
-|--------------|--------------------------------|
-| Frontend     | React + Vite + Tailwind CSS    |
-| Backend      | FastAPI + Pydantic             |
-| Database     | PostgreSQL                     |
-| ORM          | SQLAlchemy                     |
-| Auth         | JWT (PyJWT)                    |
-| DevOps       | Docker, Docker Compose, Nginx  |
+| Layer | Technologies |
+|---|---|
+| Frontend | React, Vite, Tailwind CSS |
+| API | FastAPI, Pydantic |
+| Database | PostgreSQL, SQLAlchemy |
+| Authentication | JWT with python-jose; Passlib and bcrypt for password hashing |
+| Operations | Docker, Docker Compose, Nginx, Prometheus client |
 
-## 🚀 Quick Start
+## Quick Start
 
 ### Prerequisites
-- Docker and Docker Compose
-- Node.js 18+ (for local development)
-- Python 3.11+ (for local development)
 
-### Development Setup
+- Docker with the Compose v2 plugin
+- Node.js 18+ and Python 3.11+ for running services locally
 
-1. **Clone the repository**
-   ```bash
-   git clone <repository-url>
-   cd taskpilot
-   ```
+### Run the full development stack
 
-2. **Start with Docker Compose**
-   ```bash
-   docker-compose up --build
-   ```
+```bash
+git clone https://github.com/Sayeem3051/Taskpilot-cloud-deployment.git
+cd Taskpilot-cloud-deployment
+docker compose up --build
+```
 
-3. **Access the application**
-   - Frontend: http://localhost:3000
-   - Backend API: http://localhost:8000
-   - API Documentation: http://localhost:8000/docs
+Open:
 
-### Local Development
+- App: http://localhost:3000
+- API: http://localhost:8000
+- Interactive API docs: http://localhost:8000/docs
+- Nginx reverse proxy: http://localhost
 
-#### Backend
+The PostgreSQL data is stored in the `postgres_data` Docker volume and remains after `docker compose down`. Use `docker compose down -v` only when you intentionally want to delete that database.
+
+### Run frontend and backend locally
+
+Start the Compose PostgreSQL service:
+
+```bash
+docker compose up -d db
+```
+
+In a terminal, configure and start the backend:
+
 ```bash
 cd backend
-pip install -r requirements.txt
+python -m venv .venv
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+# macOS/Linux: source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+Copy `backend/.env.example` to `backend/.env`. When running FastAPI outside Docker, change the database hostname in `DATABASE_URL` from `db` to `localhost`, and replace the example `SECRET_KEY` with a development-only random value. Then run:
+
+```bash
 uvicorn main:app --reload
 ```
 
-#### Frontend
+In another terminal, run the frontend:
+
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
+
+The frontend defaults to `http://localhost:8000` for the API. Set `VITE_API_URL` if your backend uses a different address.
 
 ## 📁 Project Structure
 
@@ -72,18 +88,19 @@ taskpilot/
 │   ├── main.py             # Application entry point
 │   ├── models/             # Database models
 │   ├── routes/             # API routes
+│   ├── tests/              # Backend tests
 │   ├── requirements.txt    # Python dependencies
 │   └── Dockerfile          # Backend container
 ├── frontend/               # React frontend
 │   ├── src/                # Source code
 │   ├── public/             # Static assets
-│   ├── package.json        # Node dependencies
+│   ├── package.json        # Node dependencies and scripts
 │   └── Dockerfile          # Frontend container
 ├── nginx/                  # Nginx configuration
 │   └── nginx.conf          # Reverse proxy config
 ├── docker-compose.yml      # Development orchestration
 ├── Dockerfile              # Production multi-stage build
-└── README.md              # This file
+└── README.md               # This file
 ```
 
 ## 🌐 API Endpoints
@@ -114,49 +131,48 @@ taskpilot/
 ## 🐳 Docker Commands
 
 ### Development
+
 ```bash
-# Start all services
-docker-compose up
-
-# Rebuild and start
-docker-compose up --build
-
-# Stop all services
-docker-compose down
-
-# View logs
-docker-compose logs -f [service-name]
+docker compose up --build
+docker compose ps
+docker compose logs -f backend
+docker compose down
 ```
 
-### Production
+### Production image
+
 ```bash
-# Build production image
 docker build -t taskpilot:latest .
-
-# Run production container
-docker run -p 8000:8000 taskpilot:latest
 ```
 
-## 🔧 Environment Variables
+The production image needs a reachable PostgreSQL database and securely configured `DATABASE_URL` and `SECRET_KEY` values. Do not use the development credentials or placeholder signing key from `docker-compose.yml` in a deployed environment.
 
-Create a `.env` file in the root directory:
+## 🔧 Configuration
 
-```env
-# Database
-DATABASE_URL=postgresql://taskpilot_user:taskpilot_password@db:5432/taskpilot
+The backend reads `DATABASE_URL`, `SECRET_KEY`, `ALGORITHM`, `ACCESS_TOKEN_EXPIRE_MINUTES`, and `LOG_LEVEL`. See [`backend/.env.example`](backend/.env.example) for the local template. Docker Compose supplies its own development database settings; its database hostname is `db` inside the Compose network. When running the backend directly on your machine, use `localhost` as the database hostname instead.
 
-# JWT
-SECRET_KEY=your-secret-key-change-in-production
-ALGORITHM=HS256
-ACCESS_TOKEN_EXPIRE_MINUTES=30
+The frontend reads `VITE_API_URL` and defaults to `http://localhost:8000`.
 
-# Frontend
-VITE_API_URL=http://localhost:8000
+Keep real secrets in local environment files or a deployment secret manager. Do not commit `.env` files.
+
+## 🧪 Tests and health checks
+
+Run the backend tests after installing its requirements:
+
+```bash
+cd backend
+python -m unittest discover -s tests -v
 ```
 
-### Verify health, metrics, and request IDs
+Build the frontend:
 
-With Docker Compose running, check:
+```bash
+cd frontend
+npm ci
+npm run build
+```
+
+With Docker Compose running, verify the health and observability endpoints:
 
 ```bash
 curl -i http://localhost:8000/health/live
@@ -164,15 +180,4 @@ curl -i http://localhost:8000/health/ready
 curl -i http://localhost:8000/metrics
 ```
 
-The health responses include JSON bodies; both health routes return an `X-Request-ID` response header. The backend Compose service uses `/health/ready` as its container health check.
-
-Run the backend's standard-library tests locally:
-
-```bash
-cd backend
-python -m unittest discover -s tests -v
-```
-
-## 📝 License
-
-This project is open source and available under the [MIT License](LICENSE).
+`/health/live` checks that the API is running. `/health/ready` checks the database and returns `503` if it is unavailable. The Compose backend health check uses the readiness endpoint. `/metrics` exposes Prometheus-compatible request counts and durations. Every API response includes an `X-Request-ID` header; application logs are JSON and avoid logging request bodies, passwords, tokens, and query strings.
