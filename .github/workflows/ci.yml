@@ -56,4 +56,4 @@ jobs:
         run: docker build --file backend/Dockerfile --tag taskpilot-backend:ci backend
 
       - name: Build frontend Docker image
-        run: docker build --file frontend/Dockerfile --tag taskpilot-frontend:ci frontend
+        run: docker build --file frontend/Dockerfile --tag taskpilot-frontend:ci .

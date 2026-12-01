@@ -80,7 +80,7 @@ jobs:
           docker build \
             --file frontend/Dockerfile \
             --tag "$REGISTRY/$REPOSITORY:$IMAGE_TAG" \
-            frontend
+            .
           docker push "$REGISTRY/$REPOSITORY:$IMAGE_TAG"
 
       - name: Report published image references

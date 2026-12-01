@@ -1,4 +1,5 @@
-# Multi-stage Dockerfile for production builds
+# Legacy single-container image. Use docker-compose.prod.yml for the current
+# split frontend, backend, and database architecture.
 
 # Backend Stage
 FROM python:3.11-slim as backend-builder

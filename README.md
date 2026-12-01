@@ -10,7 +10,7 @@ TaskPilot is a full-stack project and task manager built with React, FastAPI, an
 - Switch between light and dark themes; the preference is saved in the browser.
 - Hear a short sound when a task is moved to In Progress or Completed (browser audio must be enabled).
 - Check service health and readiness, trace requests with request IDs, and scrape Prometheus metrics.
-- Run the development stack with Docker Compose or build the production image with Docker.
+- Run the development stack with Docker Compose or test the production-style multi-container stack locally.
 
 ## Tech Stack
 
@@ -90,16 +90,20 @@ taskpilot/
 │   ├── routes/             # API routes
 │   ├── tests/              # Backend tests
 │   ├── requirements.txt    # Python dependencies
-│   └── Dockerfile          # Backend container
+│   ├── Dockerfile          # Production backend image
+│   └── Dockerfile.dev      # Development backend image
 ├── frontend/               # React frontend
 │   ├── src/                # Source code
 │   ├── public/             # Static assets
 │   ├── package.json        # Node dependencies and scripts
-│   └── Dockerfile          # Frontend container
+│   ├── Dockerfile          # Production Nginx/static frontend image
+│   └── Dockerfile.dev      # Vite development image
 ├── nginx/                  # Nginx configuration
-│   └── nginx.conf          # Reverse proxy config
+│   ├── nginx.conf          # Production static-file and API proxy config
+│   └── nginx.dev.conf      # Development proxy config
 ├── docker-compose.yml      # Development orchestration
-├── Dockerfile              # Production multi-stage build
+├── docker-compose.prod.yml # Production-style local orchestration
+├── .env.prod.example       # Safe local Compose configuration template
 └── README.md               # This file
 ```
 
@@ -139,21 +143,54 @@ docker compose logs -f backend
 docker compose down
 ```
 
-### Production image
+### Production-style local stack
+
+This Compose file uses a local PostgreSQL container to test the production image layout. It does not publish the database or backend ports to the host. The only host port is the Nginx frontend, `8080` by default.
+
+Copy the example file, replace the example database password in both places, and generate a new JWT secret. The database password should be URL-safe (hex characters work) because it also appears in `DATABASE_URL`.
 
 ```bash
-docker build -t taskpilot:latest .
+Copy-Item .env.prod.example .env.prod
+notepad .env.prod
 ```
 
-The production image needs a reachable PostgreSQL database and securely configured `DATABASE_URL` and `SECRET_KEY` values. Do not use the development credentials or placeholder signing key from `docker-compose.yml` in a deployed environment.
+PowerShell command to generate a random JWT secret:
+
+```powershell
+$bytes = New-Object byte[] 32
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+$rng.GetBytes($bytes)
+[Convert]::ToBase64String($bytes)
+$rng.Dispose()
+```
+
+Paste the generated value into `SECRET_KEY` in `.env.prod`, then build and start the stack:
+
+```powershell
+docker compose --env-file .env.prod -f docker-compose.prod.yml config
+docker compose --env-file .env.prod -f docker-compose.prod.yml build
+docker compose --env-file .env.prod -f docker-compose.prod.yml up -d
+docker compose --env-file .env.prod -f docker-compose.prod.yml ps
+docker compose --env-file .env.prod -f docker-compose.prod.yml logs -f
+```
+
+The Postgres data lives in the named `taskpilot-prod_postgres_data` volume. `docker compose ... stop` followed by `up -d` preserves it. `docker compose ... down` also leaves named volumes in place; **do not use `down -v` unless you intentionally want to permanently delete the database volume**.
+
+The root `Dockerfile` is retained as a legacy single-container build and is not used by the current CI/CD or production-style Compose setup. Use the separate backend and frontend images instead.
 
 ## 🔧 Configuration
 
-The backend reads `DATABASE_URL`, `SECRET_KEY`, `ALGORITHM`, `ACCESS_TOKEN_EXPIRE_MINUTES`, and `LOG_LEVEL`. See [`backend/.env.example`](backend/.env.example) for the local template. Docker Compose supplies its own development database settings; its database hostname is `db` inside the Compose network. When running the backend directly on your machine, use `localhost` as the database hostname instead.
+The backend reads `DATABASE_URL`, `SECRET_KEY`, `ALGORITHM`, `ACCESS_TOKEN_EXPIRE_MINUTES`, `LOG_LEVEL`, `ENVIRONMENT`, and `AUTO_CREATE_TABLES`. See [`backend/.env.example`](backend/.env.example) for local development and [`.env.prod.example`](.env.prod.example) for the production-style local Compose stack. Production-style Compose passes required credentials from `.env.prod`; do not commit a filled-in `.env.prod` file.
 
-The frontend reads `VITE_API_URL` and defaults to `http://localhost:8000`.
+The frontend reads `VITE_API_URL` at build time. The production image sets it to `/`, so browser API requests use the same origin and Nginx proxies `/api/` to FastAPI. The development Compose file points directly to `http://localhost:8000`.
 
-Keep real secrets in local environment files or a deployment secret manager. Do not commit `.env` files.
+The production Docker Compose file requires non-empty database credentials, `DATABASE_URL`, `SECRET_KEY`, `ENVIRONMENT`, and `AUTO_CREATE_TABLES`; it fails early if they are missing. Generate a unique `SECRET_KEY` and never use the examples in a deployed environment. The production-style local stack uses `ENVIRONMENT=local-compose` and `AUTO_CREATE_TABLES=true` so a fresh local database can be tested. For real production, use `ENVIRONMENT=production` and disable automatic table creation after a migration has been prepared and applied.
+
+The web app and API are served from the same Nginx origin, so production browser requests do not need cross-origin CORS access. FastAPI retains its restricted localhost development allowlist; it does not allow arbitrary origins.
+
+`main.py` previously called `Base.metadata.create_all()` unconditionally during import. It now does so only when `AUTO_CREATE_TABLES` is enabled and refuses to start in production with that flag enabled. This avoids implicit production schema changes. Alembic is installed, but this repository has no Alembic configuration or migration scripts yet. Before using a new RDS database, create and review an initial Alembic migration, apply it as a controlled deployment step, then run the API with automatic table creation disabled. Do not point a migration at a database containing important data without a backup and a reviewed migration plan.
+
+The production-style Nginx proxy exposes the liveness and readiness routes, but not `/metrics` or the backend port. To scrape metrics, add a trusted monitoring service to the private Docker network rather than publishing the backend port publicly.
 
 ## 🧪 Tests and health checks
 
@@ -181,6 +218,64 @@ curl -i http://localhost:8000/metrics
 ```
 
 `/health/live` checks that the API is running. `/health/ready` checks the database and returns `503` if it is unavailable. The Compose backend health check uses the readiness endpoint. `/metrics` exposes Prometheus-compatible request counts and durations. Every API response includes an `X-Request-ID` header; application logs are JSON and avoid logging request bodies, passwords, tokens, and query strings.
+
+For the production-style stack, these PowerShell checks go through Nginx:
+
+```powershell
+(docker compose --env-file .env.prod -f docker-compose.prod.yml ps)
+(Invoke-WebRequest -UseBasicParsing http://localhost:8080/).StatusCode
+Invoke-RestMethod http://localhost:8080/health/live
+Invoke-RestMethod http://localhost:8080/health/ready
+docker compose --env-file .env.prod -f docker-compose.prod.yml exec db sh -c 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+docker compose --env-file .env.prod -f docker-compose.prod.yml logs --tail 100
+```
+
+To exercise registration, login, project/task operations, and persistence:
+
+```powershell
+$base = 'http://localhost:8080'
+$username = 'tp_' + [guid]::NewGuid().ToString('N').Substring(0, 10)
+$password = 'LocalOnlyPassw0rd!'
+$registerBody = @{
+    email = "$username@example.com"
+    username = $username
+    full_name = 'TaskPilot Docker Test'
+    password = $password
+} | ConvertTo-Json -Compress
+Invoke-RestMethod -Uri "$base/api/register" -Method Post -ContentType 'application/json' -Body $registerBody
+
+$loginBody = @{ username = $username; password = $password } | ConvertTo-Json -Compress
+$token = (Invoke-RestMethod -Uri "$base/api/login" -Method Post -ContentType 'application/json' -Body $loginBody).access_token
+$headers = @{ Authorization = "Bearer $token" }
+
+$projectBody = @{ name = 'Docker persistence test'; description = 'Local validation' } | ConvertTo-Json -Compress
+$project = Invoke-RestMethod -Uri "$base/api/projects/" -Method Post -Headers $headers -ContentType 'application/json' -Body $projectBody
+$taskBody = @{ title = 'Verify persistent storage'; project_id = $project.id; status = 'todo'; priority = 'medium' } | ConvertTo-Json -Compress
+$task = Invoke-RestMethod -Uri "$base/api/tasks/" -Method Post -Headers $headers -ContentType 'application/json' -Body $taskBody
+
+# Stop/start containers without deleting the database volume.
+docker compose --env-file .env.prod -f docker-compose.prod.yml stop
+docker compose --env-file .env.prod -f docker-compose.prod.yml up -d
+
+$ready = $false
+for ($attempt = 0; $attempt -lt 30; $attempt++) {
+    try {
+        Invoke-RestMethod -Uri "$base/health/ready" -TimeoutSec 3 | Out-Null
+        $ready = $true
+        break
+    } catch {
+        Start-Sleep -Seconds 2
+    }
+}
+if (-not $ready) { throw 'TaskPilot did not become ready after restart.' }
+
+$token = (Invoke-RestMethod -Uri "$base/api/login" -Method Post -ContentType 'application/json' -Body $loginBody).access_token
+$headers = @{ Authorization = "Bearer $token" }
+Invoke-RestMethod -Uri "$base/api/projects/$($project.id)" -Headers $headers
+Invoke-RestMethod -Uri "$base/api/tasks/?project_id=$($project.id)" -Headers $headers
+```
+
+The final two requests should still return the project and task created before the restart. This demonstrates that PostgreSQL data is on the named volume rather than inside a disposable container.
 
 ## GitHub Actions CI/CD
 

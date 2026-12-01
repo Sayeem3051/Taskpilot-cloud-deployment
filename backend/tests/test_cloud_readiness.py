@@ -1,6 +1,8 @@
 import json
 import logging
 import os
+import subprocess
+import sys
 import unittest
 from uuid import UUID
 from unittest.mock import patch
@@ -9,6 +11,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from prometheus_client import CONTENT_TYPE_LATEST
 
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+os.environ["SECRET_KEY"] = "unit-test-only-secret-key"
+os.environ["ENVIRONMENT"] = "test"
+os.environ["AUTO_CREATE_TABLES"] = "true"
 
 from logging_config import JsonFormatter
 from main import app
@@ -180,3 +185,44 @@ class CloudReadinessTests(unittest.IsolatedAsyncioTestCase):
             check_database_connection()
 
         connection.execute.assert_called_once()
+
+
+class ProductionConfigurationTests(unittest.TestCase):
+    def run_main_with_environment(self, **overrides):
+        environment = os.environ.copy()
+        environment.update(
+            {
+                "DATABASE_URL": "sqlite:///:memory:",
+                "SECRET_KEY": "unit-test-only-secret-key",
+                "ENVIRONMENT": "test",
+                "AUTO_CREATE_TABLES": "true",
+                **overrides,
+            }
+        )
+        return subprocess.run(
+            [sys.executable, "-c", "import main"],
+            capture_output=True,
+            check=False,
+            cwd=os.path.dirname(os.path.dirname(__file__)),
+            env=environment,
+            text=True,
+        )
+
+    def test_production_rejects_automatic_table_creation(self):
+        result = self.run_main_with_environment(
+            ENVIRONMENT="production",
+            AUTO_CREATE_TABLES="true",
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("AUTO_CREATE_TABLES must be disabled in production", result.stderr)
+
+    def test_placeholder_jwt_secret_is_rejected(self):
+        result = self.run_main_with_environment(
+            ENVIRONMENT="production",
+            AUTO_CREATE_TABLES="false",
+            SECRET_KEY="replace-with-a-random-secret-at-least-32-characters",
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Set SECRET_KEY to a generated secret", result.stderr)

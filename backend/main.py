@@ -1,4 +1,6 @@
 # TaskPilot Backend - FastAPI Application
+import os
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from database import engine, Base
@@ -7,8 +9,19 @@ from middleware import ObservabilityMiddleware
 from routes import auth_router, health_router, metrics_router, projects_router, tasks_router
 
 configure_logging()
-# Create database tables
-Base.metadata.create_all(bind=engine)
+environment = os.getenv("ENVIRONMENT", "development").strip().lower()
+auto_create_tables = os.getenv("AUTO_CREATE_TABLES", "true").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+if environment in {"prod", "production"} and auto_create_tables:
+    raise RuntimeError(
+        "AUTO_CREATE_TABLES must be disabled in production; apply database migrations instead"
+    )
+if auto_create_tables:
+    Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
     title="TaskPilot API",

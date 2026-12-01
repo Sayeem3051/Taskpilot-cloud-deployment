@@ -45,6 +45,9 @@ coverage/
 .env.development.local
 .env.test.local
 .env.production.local
+.env.prod
+.env.prod.*
+!.env.prod.example
 
 # Build outputs
 dist/
@@ -54,9 +57,6 @@ build/
 # Database
 *.db
 *.sqlite3
-
-# Docker
-.dockerignore
 
 # Temporary files
 tmp/
