@@ -181,3 +181,30 @@ curl -i http://localhost:8000/metrics
 ```
 
 `/health/live` checks that the API is running. `/health/ready` checks the database and returns `503` if it is unavailable. The Compose backend health check uses the readiness endpoint. `/metrics` exposes Prometheus-compatible request counts and durations. Every API response includes an `X-Request-ID` header; application logs are JSON and avoid logging request bodies, passwords, tokens, and query strings.
+
+## GitHub Actions CI/CD
+
+The workflows in `.github/workflows/` provide CI and image publishing:
+
+- `ci.yml` runs on pushes to `main` and pull requests targeting `main`. It installs Python 3.11 and Node.js 18 dependencies, runs backend unit tests, builds the frontend, and builds the backend and frontend Docker images.
+- `cd.yml` starts only after the `CI` workflow completes successfully for a push to this repository's `main` branch. It builds and pushes both images to Amazon ECR, tagged with the commit SHA. It does **not** deploy to EC2.
+
+### Configure AWS image publishing
+
+Before a successful main-branch CI run can publish images, configure these settings under the GitHub repository's **Settings → Secrets and variables → Actions**:
+
+| Name | Type | Value |
+|---|---|---|
+| `AWS_ROLE_TO_ASSUME` | Secret | ARN of an AWS IAM role configured to trust this repository's GitHub Actions OIDC identity |
+| `AWS_REGION` | Variable | AWS region where your ECR repositories exist |
+| `ECR_BACKEND_REPOSITORY` | Variable | Name of your existing ECR repository for the backend image |
+| `ECR_FRONTEND_REPOSITORY` | Variable | Name of your existing ECR repository for the frontend image |
+
+The workflow uses OIDC and does not need long-lived AWS access keys. In AWS, create/configure the GitHub Actions OIDC provider if it is not already present, then create an IAM role whose trust policy is restricted to this repository and the `main` branch. Grant that role permission to obtain an ECR authorization token and push images to the two ECR repositories you create. The workflows do not create AWS resources or select repository names for you; missing GitHub settings, IAM permissions, or ECR repositories cause publishing to fail with an error.
+
+### Test the workflows
+
+1. Push a commit to `main`, or open a pull request targeting `main`.
+2. In GitHub, open the repository's **Actions** tab and inspect the `CI` run. CI must pass before the image-publishing workflow runs.
+3. For a successful push to `main`, inspect `CD - Publish images to Amazon ECR`. When AWS settings are configured, its summary lists the two image URIs and commit-SHA tags.
+4. Pull-request runs and failed CI runs do not publish images. EC2 deployment is intentionally not implemented; add it only after the target AWS infrastructure and deployment method are defined.

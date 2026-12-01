@@ -1,0 +1,104 @@
+name: CD - Publish images to Amazon ECR
+
+on:
+  workflow_run:
+    workflows:
+      - CI
+    types:
+      - completed
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-push:
+    name: Build and push images to ECR
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check required AWS configuration
+        shell: bash
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          AWS_ROLE_TO_ASSUME: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          ECR_BACKEND_REPOSITORY: ${{ vars.ECR_BACKEND_REPOSITORY }}
+          ECR_FRONTEND_REPOSITORY: ${{ vars.ECR_FRONTEND_REPOSITORY }}
+        run: |
+          missing=()
+          [[ -n "$AWS_REGION" ]] || missing+=("repository variable AWS_REGION")
+          [[ -n "$AWS_ROLE_TO_ASSUME" ]] || missing+=("repository secret AWS_ROLE_TO_ASSUME")
+          [[ -n "$ECR_BACKEND_REPOSITORY" ]] || missing+=("repository variable ECR_BACKEND_REPOSITORY")
+          [[ -n "$ECR_FRONTEND_REPOSITORY" ]] || missing+=("repository variable ECR_FRONTEND_REPOSITORY")
+
+          if (( ${#missing[@]} > 0 )); then
+            printf '::error::Configure the following GitHub settings before publishing: %s\n' "${missing[*]}"
+            exit 1
+          fi
+
+      - name: Check out the commit that passed CI
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Configure AWS credentials with OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push backend image
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          REPOSITORY: ${{ vars.ECR_BACKEND_REPOSITORY }}
+          IMAGE_TAG: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          docker build \
+            --file backend/Dockerfile \
+            --tag "$REGISTRY/$REPOSITORY:$IMAGE_TAG" \
+            backend
+          docker push "$REGISTRY/$REPOSITORY:$IMAGE_TAG"
+
+      - name: Build and push frontend image
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          REPOSITORY: ${{ vars.ECR_FRONTEND_REPOSITORY }}
+          IMAGE_TAG: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          docker build \
+            --file frontend/Dockerfile \
+            --tag "$REGISTRY/$REPOSITORY:$IMAGE_TAG" \
+            frontend
+          docker push "$REGISTRY/$REPOSITORY:$IMAGE_TAG"
+
+      - name: Report published image references
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          BACKEND_REPOSITORY: ${{ vars.ECR_BACKEND_REPOSITORY }}
+          FRONTEND_REPOSITORY: ${{ vars.ECR_FRONTEND_REPOSITORY }}
+          IMAGE_TAG: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          {
+            echo "## Images published to Amazon ECR"
+            echo
+            echo "- Backend: \`$REGISTRY/$BACKEND_REPOSITORY:$IMAGE_TAG\`"
+            echo "- Frontend: \`$REGISTRY/$FRONTEND_REPOSITORY:$IMAGE_TAG\`"
+            echo
+            echo "No EC2 deployment was performed."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+# Future implementation only:
+# Add an EC2 deployment job after the AWS account, network, instance access,
+# and deployment strategy have been provisioned and explicitly configured.
