@@ -188,9 +188,37 @@ The production Docker Compose file requires non-empty database credentials, `DAT
 
 The web app and API are served from the same Nginx origin, so production browser requests do not need cross-origin CORS access. FastAPI retains its restricted localhost development allowlist; it does not allow arbitrary origins.
 
-`main.py` previously called `Base.metadata.create_all()` unconditionally during import. It now does so only when `AUTO_CREATE_TABLES` is enabled and refuses to start in production with that flag enabled. This avoids implicit production schema changes. Alembic is installed, but this repository has no Alembic configuration or migration scripts yet. Before using a new RDS database, create and review an initial Alembic migration, apply it as a controlled deployment step, then run the API with automatic table creation disabled. Do not point a migration at a database containing important data without a backup and a reviewed migration plan.
+`main.py` now calls `Base.metadata.create_all()` only when `AUTO_CREATE_TABLES` is enabled and refuses to start in production with that flag enabled. Production schema changes are managed with Alembic instead.
 
 The production-style Nginx proxy exposes the liveness and readiness routes, but not `/metrics` or the backend port. To scrape metrics, add a trusted monitoring service to the private Docker network rather than publishing the backend port publicly.
+
+## Database migrations
+
+Alembic is configured in [`backend/alembic.ini`](backend/alembic.ini), with its environment in [`backend/alembic/env.py`](backend/alembic/env.py) and revision scripts in `backend/alembic/versions/`. The environment imports `models`, whose package initializer registers the `User`, `Project`, and `Task` models on `Base.metadata`. Alembic reads `DATABASE_URL` from the process environment or `backend/.env`; credentials are not stored in `alembic.ini`.
+
+The initial revision creates the three application tables, their primary and foreign keys, indexes, PostgreSQL enum types, and timestamp defaults. It is forward-only: its downgrade intentionally refuses to drop the schema and risk deleting application data.
+
+Run commands from the `backend` directory after activating the backend virtual environment and setting `DATABASE_URL` to a **disposable development/test database**:
+
+```powershell
+$env:DATABASE_URL = 'postgresql://user:password@localhost:5432/taskpilot'
+alembic upgrade head
+alembic current
+alembic history
+alembic check
+```
+
+`upgrade head` applies unapplied revisions; `current` reports the database revision; `history` lists revisions; and `check` compares the live schema with the SQLAlchemy models. To create a future revision, change the models, then run:
+
+```powershell
+alembic revision --autogenerate -m "describe the schema change"
+```
+
+Review the generated file under `alembic/versions/` before committing or applying it. Autogeneration is a draft, not a substitute for reviewing data migrations, defaults, constraints, enum changes, and potential table locks. Apply reviewed revisions with `alembic upgrade head`.
+
+**Existing databases need a baseline decision.** Do not run this initial `upgrade head` against a database whose tables were previously created with `create_all()`; it will attempt to create tables that already exist. Back up the database, compare its actual tables, columns, indexes, constraints, and enum values with the initial revision, and rehearse the procedure on a restored copy. Only if they match exactly, mark that existing schema as managed with `alembic stamp head` (which records the revision without running DDL). `stamp` does not verify or repair the schema. If anything differs, prepare and review a safe reconciliation migration instead; do not stamp or deploy based on assumptions.
+
+For AWS, run `alembic upgrade head` as a one-off release step using the same backend image and a secure `DATABASE_URL` for RDS. Wait for the migration command to succeed before starting or replacing FastAPI instances. Then run the application with `ENVIRONMENT=production` and `AUTO_CREATE_TABLES=false`. Keep credentials in the deployment secret store, and take a verified backup before production schema changes. This repository does not create AWS resources or configure that release runner.
 
 ## 🧪 Tests and health checks
 
