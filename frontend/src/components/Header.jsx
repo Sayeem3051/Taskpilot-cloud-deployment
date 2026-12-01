@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { ChevronDownIcon, LogOutIcon, UserIcon } from 'lucide-react';
-import ThemeToggle from './ThemeToggle';
+import AnimatedThemeToggleButton from './ui/AnimatedThemeToggleButton';
 
 const Header = ({ theme, onThemeToggle }) => {
   const { user, logout } = useAuth();
@@ -43,7 +43,7 @@ const Header = ({ theme, onThemeToggle }) => {
       </div>
 
       <div className="topbar-actions">
-        <ThemeToggle theme={theme} onToggle={onThemeToggle} />
+        <AnimatedThemeToggleButton theme={theme} onToggle={onThemeToggle} />
         <div className="topbar-account" ref={menuRef}>
           <button
             type="button"

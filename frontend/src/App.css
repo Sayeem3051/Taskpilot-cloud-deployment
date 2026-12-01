@@ -193,6 +193,27 @@
   transform: translateY(0);
 }
 
+.theme-toggle-icon {
+  display: grid;
+  place-items: center;
+}
+
+.theme-toggle-icon-sun {
+  color: var(--warning);
+}
+
+.theme-toggle-icon-moon {
+  color: var(--accent-strong);
+}
+
+html.theme-transitioning,
+html.theme-transitioning body,
+html.theme-transitioning body * {
+  transition-property: color, background-color, border-color !important;
+  transition-duration: 180ms !important;
+  transition-timing-function: ease-in-out !important;
+}
+
 .account-trigger {
   display: flex;
   min-height: 40px;

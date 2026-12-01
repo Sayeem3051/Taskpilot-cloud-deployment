@@ -1,7 +1,7 @@
 import React from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { CheckCircleIcon, CheckSquareIcon, FolderIcon } from 'lucide-react';
-import ThemeToggle from '../components/ThemeToggle';
+import AnimatedThemeToggleButton from '../components/ui/AnimatedThemeToggleButton';
 
 const AuthLayout = ({ theme, onThemeToggle }) => {
   const { pathname } = useLocation();
@@ -18,7 +18,7 @@ const AuthLayout = ({ theme, onThemeToggle }) => {
               </span>
               <span className="brand-name">TaskPilot</span>
             </div>
-            <ThemeToggle theme={theme} onToggle={onThemeToggle} />
+            <AnimatedThemeToggleButton theme={theme} onToggle={onThemeToggle} />
           </div>
 
           <div className="auth-main">

@@ -27,8 +27,10 @@ function App() {
     window.localStorage.setItem(THEME_STORAGE_KEY, theme);
   }, [theme]);
 
-  const toggleTheme = () => {
-    setTheme((currentTheme) => currentTheme === 'dark' ? 'light' : 'dark');
+  const toggleTheme = (nextTheme) => {
+    document.documentElement.dataset.theme = nextTheme;
+    window.localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
+    setTheme(nextTheme);
   };
 
   return (
