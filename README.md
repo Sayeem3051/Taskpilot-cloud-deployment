@@ -325,6 +325,8 @@ Before a successful main-branch CI run can publish images, configure these setti
 
 The workflow uses OIDC and does not need long-lived AWS access keys. In AWS, create/configure the GitHub Actions OIDC provider if it is not already present, then create an IAM role whose trust policy is restricted to this repository and the `main` branch. Grant that role permission to obtain an ECR authorization token and push images to the two ECR repositories you create. The workflows do not create AWS resources or select repository names for you; missing GitHub settings, IAM permissions, or ECR repositories cause publishing to fail with an error.
 
+ECR publishing pipeline configured.
+
 ### Test the workflows
 
 1. Push a commit to `main`, or open a pull request targeting `main`.
