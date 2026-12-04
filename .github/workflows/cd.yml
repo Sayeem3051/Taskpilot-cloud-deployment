@@ -161,7 +161,7 @@ jobs:
           REMOTE
           )
 
-          remote_script="$(printf 'export AWS_REGION=%q\\nexport IMAGE=%q\\n' "$AWS_REGION" "$IMAGE")$remote_script"
+          remote_script="$(printf 'export AWS_REGION=%q\nexport IMAGE=%q\n' "$AWS_REGION" "$IMAGE")$remote_script"
           jq -n --arg script "$remote_script" '{commands: [$script]}' > ssm-parameters.json
           command_id=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
@@ -253,7 +253,7 @@ jobs:
           REMOTE
           )
 
-          remote_script="$(printf 'export AWS_REGION=%q\\nexport IMAGE=%q\\n' "$AWS_REGION" "$IMAGE")$remote_script"
+          remote_script="$(printf 'export AWS_REGION=%q\nexport IMAGE=%q\n' "$AWS_REGION" "$IMAGE")$remote_script"
           jq -n --arg script "$remote_script" '{commands: [$script]}' > ssm-parameters.json
           command_id=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
