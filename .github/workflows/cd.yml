@@ -1,4 +1,4 @@
-name: CD - Publish images to Amazon ECR
+name: CD - Build, publish, and deploy to EC2
 
 on:
   workflow_run:
@@ -12,9 +12,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: taskpilot-production-deployment
+  cancel-in-progress: false
+
 jobs:
-  build-and-push:
-    name: Build and push images to ECR
+  build-push-deploy:
+    name: Build, push, and deploy
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
@@ -40,7 +44,7 @@ jobs:
           [[ -n "$ECR_FRONTEND_REPOSITORY" ]] || missing+=("repository variable ECR_FRONTEND_REPOSITORY")
 
           if (( ${#missing[@]} > 0 )); then
-            printf '::error::Configure the following GitHub settings before publishing: %s\n' "${missing[*]}"
+            printf '::error::Configure the following GitHub settings: %s\n' "${missing[*]}"
             exit 1
           fi
 
@@ -49,38 +53,6 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
 
-          
-      - name: Inspect GitHub OIDC claims
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          response=$(curl -sS \
-            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com")
-
-          token=$(jq -r '.value' <<< "$response")
-
-          OIDC_TOKEN="$token" python3 - <<'PY'
-          import os, json, base64
-
-          token = os.environ["OIDC_TOKEN"]
-          payload = token.split(".")[1]
-          payload += "=" * (-len(payload) % 4)
-          claims = json.loads(base64.urlsafe_b64decode(payload))
-
-          keys = [
-              "iss", "aud", "sub", "repository",
-              "repository_id", "repository_owner",
-              "repository_owner_id", "ref", "event_name"
-          ]
-
-          print(json.dumps(
-              {key: claims.get(key) for key in keys},
-              indent=2
-          ))
-          PY
-        
       - name: Configure AWS credentials with OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -115,7 +87,196 @@ jobs:
             .
           docker push "$REGISTRY/$REPOSITORY:$IMAGE_TAG"
 
-      - name: Report published image references
+      - name: Deploy backend through SSM
+        shell: bash
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          INSTANCE_ID: i-0434cf52482e3914e
+          IMAGE: ${{ steps.login-ecr.outputs.registry }}/${{ vars.ECR_BACKEND_REPOSITORY }}:${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+
+          remote_script=$(cat <<EOF
+          set -eu
+          export AWS_DEFAULT_REGION="$AWS_REGION"
+          IMAGE="$IMAGE"
+          NAME="taskpilot-backend"
+          BACKUP="taskpilot-backend-previous"
+          ENV_FILE="/home/ubuntu/Taskpilot-cloud-deployment/backend/.env"
+
+          if [ ! -f "$ENV_FILE" ]; then
+            echo "Required backend environment file is missing."
+            exit 1
+          fi
+
+          docker pull "$IMAGE"
+          aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "${IMAGE%%/*}"
+
+          docker inspect "$NAME" >/dev/null
+          docker rm -f "$BACKUP" >/dev/null 2>&1 || true
+          docker stop "$NAME"
+
+          rollback() {
+            result=$?
+            trap - EXIT
+            docker rm -f "$NAME" >/dev/null 2>&1 || true
+            if docker inspect "$BACKUP" >/dev/null 2>&1; then
+              docker rename "$BACKUP" "$NAME" || true
+              docker start "$NAME" >/dev/null 2>&1 || true
+            elif docker inspect "$NAME" >/dev/null 2>&1; then
+              docker start "$NAME" >/dev/null 2>&1 || true
+            fi
+            exit "$result"
+          }
+          trap rollback EXIT
+
+          docker rename "$NAME" "$BACKUP"
+          docker run -d \
+            --name "$NAME" \
+            --restart unless-stopped \
+            --env-file "$ENV_FILE" \
+            -p 8000:8000 \
+            "$IMAGE" >/dev/null
+
+          attempt=0
+          while [ "$attempt" -lt 24 ]; do
+            health=$(docker inspect --format '{{.State.Health.Status}}' "$NAME" 2>/dev/null || true)
+            if [ "$health" = "healthy" ]; then
+              docker rm "$BACKUP" >/dev/null
+              trap - EXIT
+              echo "Backend deployment healthy: $IMAGE"
+              exit 0
+            fi
+            state=$(docker inspect --format '{{.State.Status}}' "$NAME" 2>/dev/null || true)
+            if [ "$state" = "exited" ] || [ "$health" = "unhealthy" ]; then
+              echo "New backend container failed its health check."
+              exit 1
+            fi
+            attempt=$((attempt + 1))
+            sleep 5
+          done
+
+          echo "Timed out waiting for backend health check."
+          exit 1
+          EOF
+          )
+
+          jq -n --arg script "$remote_script" '{commands: [$script]}' > ssm-parameters.json
+          command_id=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --comment "Deploy TaskPilot backend image ${IMAGE##*:}" \
+            --parameters file://ssm-parameters.json \
+            --query 'Command.CommandId' \
+            --output text)
+
+          if ! aws ssm wait command-executed --command-id "$command_id" --instance-id "$INSTANCE_ID"; then
+            aws ssm get-command-invocation \
+              --command-id "$command_id" \
+              --instance-id "$INSTANCE_ID" \
+              --query '[Status,StandardOutputContent,StandardErrorContent]' \
+              --output text || true
+            exit 1
+          fi
+
+          aws ssm get-command-invocation \
+            --command-id "$command_id" \
+            --instance-id "$INSTANCE_ID" \
+            --query '[Status,StandardOutputContent]' \
+            --output text
+
+      - name: Deploy frontend through SSM
+        shell: bash
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          INSTANCE_ID: i-05d228c6df7a5cd59
+          IMAGE: ${{ steps.login-ecr.outputs.registry }}/${{ vars.ECR_FRONTEND_REPOSITORY }}:${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+
+          remote_script=$(cat <<EOF
+          set -eu
+          export AWS_DEFAULT_REGION="$AWS_REGION"
+          IMAGE="$IMAGE"
+          NAME="taskpilot-frontend"
+          BACKUP="taskpilot-frontend-previous"
+
+          docker pull "$IMAGE"
+          aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "${IMAGE%%/*}"
+
+          docker inspect "$NAME" >/dev/null
+          docker rm -f "$BACKUP" >/dev/null 2>&1 || true
+          docker stop "$NAME"
+
+          rollback() {
+            result=$?
+            trap - EXIT
+            docker rm -f "$NAME" >/dev/null 2>&1 || true
+            if docker inspect "$BACKUP" >/dev/null 2>&1; then
+              docker rename "$BACKUP" "$NAME" || true
+              docker start "$NAME" >/dev/null 2>&1 || true
+            elif docker inspect "$NAME" >/dev/null 2>&1; then
+              docker start "$NAME" >/dev/null 2>&1 || true
+            fi
+            exit "$result"
+          }
+          trap rollback EXIT
+
+          docker rename "$NAME" "$BACKUP"
+          docker run -d \
+            --name "$NAME" \
+            --restart unless-stopped \
+            -p 8080:8080 \
+            "$IMAGE" >/dev/null
+
+          attempt=0
+          while [ "$attempt" -lt 24 ]; do
+            health=$(docker inspect --format '{{.State.Health.Status}}' "$NAME" 2>/dev/null || true)
+            if [ "$health" = "healthy" ]; then
+              docker rm "$BACKUP" >/dev/null
+              trap - EXIT
+              echo "Frontend deployment healthy: $IMAGE"
+              exit 0
+            fi
+            state=$(docker inspect --format '{{.State.Status}}' "$NAME" 2>/dev/null || true)
+            if [ "$state" = "exited" ] || [ "$health" = "unhealthy" ]; then
+              echo "New frontend container failed its health check."
+              exit 1
+            fi
+            attempt=$((attempt + 1))
+            sleep 5
+          done
+
+          echo "Timed out waiting for frontend health check."
+          exit 1
+          EOF
+          )
+
+          jq -n --arg script "$remote_script" '{commands: [$script]}' > ssm-parameters.json
+          command_id=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --comment "Deploy TaskPilot frontend image ${IMAGE##*:}" \
+            --parameters file://ssm-parameters.json \
+            --query 'Command.CommandId' \
+            --output text)
+
+          if ! aws ssm wait command-executed --command-id "$command_id" --instance-id "$INSTANCE_ID"; then
+            aws ssm get-command-invocation \
+              --command-id "$command_id" \
+              --instance-id "$INSTANCE_ID" \
+              --query '[Status,StandardOutputContent,StandardErrorContent]' \
+              --output text || true
+            exit 1
+          fi
+
+          aws ssm get-command-invocation \
+            --command-id "$command_id" \
+            --instance-id "$INSTANCE_ID" \
+            --query '[Status,StandardOutputContent]' \
+            --output text
+
+      - name: Report deployed image references
         env:
           REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           BACKEND_REPOSITORY: ${{ vars.ECR_BACKEND_REPOSITORY }}
@@ -123,14 +284,10 @@ jobs:
           IMAGE_TAG: ${{ github.event.workflow_run.head_sha }}
         run: |
           {
-            echo "## Images published to Amazon ECR"
+            echo "## TaskPilot deployment completed"
             echo
-            echo "- Backend: \`$REGISTRY/$BACKEND_REPOSITORY:$IMAGE_TAG\`"
-            echo "- Frontend: \`$REGISTRY/$FRONTEND_REPOSITORY:$IMAGE_TAG\`"
+            echo "- Backend: `$REGISTRY/$BACKEND_REPOSITORY:$IMAGE_TAG`"
+            echo "- Frontend: `$REGISTRY/$FRONTEND_REPOSITORY:$IMAGE_TAG`"
             echo
-            echo "No EC2 deployment was performed."
+            echo "Both EC2 deployments reported healthy container status."
           } >> "$GITHUB_STEP_SUMMARY"
-
-# Future implementation only:
-# Add an EC2 deployment job after the AWS account, network, instance access,
-# and deployment strategy have been provisioned and explicitly configured.
