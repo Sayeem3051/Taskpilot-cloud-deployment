@@ -161,8 +161,9 @@ jobs:
           REMOTE
           )
 
-          remote_script="$(printf 'AWS_REGION=%q\nIMAGE=%q\n' "$AWS_REGION" "$IMAGE")$remote_script"
-          jq -n --arg script "$remote_script" '{commands: [$script]}' > ssm-parameters.json
+          remote_script_b64=$(printf '%s' "$remote_script" | base64 -w0)
+          printf -v ssm_command "printf '%%s' %q | base64 -d | env AWS_REGION=%q IMAGE=%q /bin/bash -s" "$remote_script_b64" "$AWS_REGION" "$IMAGE"
+          jq -n --arg script "$ssm_command" '{commands: [$script]}' > ssm-parameters.json
           command_id=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
             --document-name "AWS-RunShellScript" \
@@ -281,8 +282,9 @@ jobs:
           REMOTE
           )
 
-          remote_script="$(printf 'AWS_REGION=%q\nIMAGE=%q\n' "$AWS_REGION" "$IMAGE")$remote_script"
-          jq -n --arg script "$remote_script" '{commands: [$script]}' > ssm-parameters.json
+          remote_script_b64=$(printf '%s' "$remote_script" | base64 -w0)
+          printf -v ssm_command "printf '%%s' %q | base64 -d | env AWS_REGION=%q IMAGE=%q /bin/bash -s" "$remote_script_b64" "$AWS_REGION" "$IMAGE"
+          jq -n --arg script "$ssm_command" '{commands: [$script]}' > ssm-parameters.json
           command_id=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
             --document-name "AWS-RunShellScript" \
