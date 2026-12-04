@@ -96,7 +96,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          remote_script=$(cat <<EOF
+          remote_script=$(cat <<'REMOTE'
           set -eu
           export AWS_DEFAULT_REGION="$AWS_REGION"
           IMAGE="$IMAGE"
@@ -109,8 +109,8 @@ jobs:
             exit 1
           fi
 
-          docker pull "$IMAGE"
           aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "${IMAGE%%/*}"
+          docker pull "$IMAGE"
 
           docker inspect "$NAME" >/dev/null
           docker rm -f "$BACKUP" >/dev/null 2>&1 || true
@@ -158,9 +158,10 @@ jobs:
 
           echo "Timed out waiting for backend health check."
           exit 1
-          EOF
+          REMOTE
           )
 
+          remote_script="$(printf 'export AWS_REGION=%q\\nexport IMAGE=%q\\n' "$AWS_REGION" "$IMAGE")$remote_script"
           jq -n --arg script "$remote_script" '{commands: [$script]}' > ssm-parameters.json
           command_id=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
@@ -194,15 +195,15 @@ jobs:
         run: |
           set -euo pipefail
 
-          remote_script=$(cat <<EOF
+          remote_script=$(cat <<'REMOTE'
           set -eu
           export AWS_DEFAULT_REGION="$AWS_REGION"
           IMAGE="$IMAGE"
           NAME="taskpilot-frontend"
           BACKUP="taskpilot-frontend-previous"
 
-          docker pull "$IMAGE"
           aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "${IMAGE%%/*}"
+          docker pull "$IMAGE"
 
           docker inspect "$NAME" >/dev/null
           docker rm -f "$BACKUP" >/dev/null 2>&1 || true
@@ -249,9 +250,10 @@ jobs:
 
           echo "Timed out waiting for frontend health check."
           exit 1
-          EOF
+          REMOTE
           )
 
+          remote_script="$(printf 'export AWS_REGION=%q\\nexport IMAGE=%q\\n' "$AWS_REGION" "$IMAGE")$remote_script"
           jq -n --arg script "$remote_script" '{commands: [$script]}' > ssm-parameters.json
           command_id=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
