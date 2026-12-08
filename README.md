@@ -82,6 +82,8 @@ The frontend defaults to `http://localhost:8000` for the API. Set `VITE_API_URL`
 
 ## AWS cloud architecture
 
+![TaskPilot Cloud Operations Architecture](docs/08-Additional-Resources/Architecture.png)
+
 The application was deployed in AWS in the `ap-southeast-2` (Sydney) Region using a three-tier VPC design.
 
 | Tier | Subnets | Deployed components | Purpose |
