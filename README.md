@@ -80,6 +80,61 @@ npm run dev
 
 The frontend defaults to `http://localhost:8000` for the API. Set `VITE_API_URL` if your backend uses a different address.
 
+## AWS cloud architecture
+
+The application was deployed in AWS in the `ap-southeast-2` (Sydney) Region using a three-tier VPC design.
+
+| Tier | Subnets | Deployed components | Purpose |
+|---|---|---|---|
+| Web tier | Public: `10.0.1.0/24`, `10.0.2.0/24` | Internet-facing Application Load Balancer and frontend EC2 running the React/Nginx container | Receives browser traffic and serves the frontend |
+| Application tier | Private: `10.0.3.0/24`, `10.0.4.0/24` | Internal Application Load Balancer and backend EC2 running FastAPI | Handles authenticated API requests |
+| Database tier | Private: `10.0.5.0/24`, `10.0.6.0/24` | Amazon RDS for PostgreSQL | Stores application data without public database access |
+
+**Request flow:** User → external ALB → frontend EC2/Nginx → internal ALB → backend EC2/FastAPI → private RDS PostgreSQL.
+
+The frontend Nginx configuration proxies API requests to the internal load balancer. The backend connects to RDS from the private application tier. Security groups restrict communication between tiers.
+
+### Deployment and delivery
+
+- GitHub Actions runs CI for pushes and pull requests targeting `main`.
+- After a successful push-to-`main` CI run, the CD workflow authenticates to AWS using GitHub OIDC, builds the frontend and backend Docker images, and pushes commit-SHA-tagged images to Amazon ECR.
+- The workflow deploys the backend and frontend to their EC2 instances using AWS Systems Manager Run Command (SSM).
+- Deployment scripts check container health and attempt to restore the previous container if the new container fails its health check.
+- EC2 instances use IAM instance roles; the workflow does not rely on long-lived AWS access keys.
+
+### Monitoring and observability
+
+A separate private monitoring EC2 instance runs Prometheus and Grafana. Node Exporter runs on the frontend and backend instances to expose host-level metrics. cAdvisor was also deployed, but Docker container-level metrics were not fully available with the host's Docker/containerd storage configuration; this limitation is recorded rather than presenting those metrics as complete.
+
+Additional monitoring components:
+- **Prometheus:** scrapes Node Exporter metrics from the application instances.
+- **Grafana:** visualizes infrastructure metrics, including CPU, memory, disk, network and instance availability.
+- **Amazon CloudWatch:** collects EC2 metrics and application, Docker and Nginx logs.
+- **Amazon SNS:** delivers monitoring alert notifications by email.
+
+Grafana is accessed through an SSM port-forwarding session; its web port is not exposed publicly.
+
+### Load testing and observed results
+
+Locust was used from a separate local test environment against the external ALB.
+
+Two different test types were performed and should not be confused:
+
+1. **Dashboard route test:** sent repeated GET requests to `/dashboard`. The recorded 1,500-user run completed 19,212 requests with 0 failures, an average response time of 312.21 ms and a 95th-percentile response time of 450 ms. This is a frontend route test; it does not demonstrate that 1,500 users can perform full application workflows or database-backed operations.
+2. **Authenticated API test:** each simulated user logged in and then made read-only requests to `/api/me`, `/api/projects/`, `/api/tasks/` and `/health/ready`. A high-load run recorded 5,225 requests and 3 failures. The failures observed were two readiness-check HTTP 503 responses and one login HTTP 500 response. The run also recorded long outlier response times (up to 32,144 ms).
+
+A separate 100-user API run recorded 1,761 requests with 0 failures, an average response time of 351.22 ms and a 95th-percentile response time of 860 ms.
+
+These are test observations from this project environment, not a production capacity guarantee or a formal benchmark. The API test exposed intermittent failures under higher load, so the results should be reported transparently.
+
+### Scope and limitations
+
+- The deployed design uses the three application tiers described above.
+- **Auto Scaling Group:** not implemented; it is shown only as a possible future enhancement in the architecture diagram.
+- The monitoring stack provides host-level metrics, but cAdvisor container-level metrics were not fully available in this environment.
+- The Locust dashboard test exercised the dashboard route only. The authenticated API test exercised read-only endpoints and did not simulate complete user workflows with task/project writes.
+- Load-test results are environment-specific and should not be represented as a guaranteed number of supported concurrent production users.
+
 ## 📁 Project Structure
 
 ```
@@ -307,29 +362,43 @@ The final two requests should still return the project and task created before t
 
 ## GitHub Actions CI/CD
 
-The workflows in `.github/workflows/` provide CI and image publishing:
+The workflows in `.github/workflows/` automate validation, image publishing and deployment.
 
-- `ci.yml` runs on pushes to `main` and pull requests targeting `main`. It installs Python 3.11 and Node.js 18 dependencies, runs backend unit tests, builds the frontend, and builds the backend and frontend Docker images.
-- `cd.yml` starts only after the `CI` workflow completes successfully for a push to this repository's `main` branch. It builds and pushes both images to Amazon ECR, tagged with the commit SHA. It does **not** deploy to EC2.
+### Continuous integration (`ci.yml`)
 
-### Configure AWS image publishing
+Runs on pushes to `main` and pull requests targeting `main`. It:
+- Installs backend dependencies and runs backend unit tests.
+- Installs frontend dependencies and builds the React frontend.
+- Builds the backend and frontend Docker images to validate their Dockerfiles.
 
-Before a successful main-branch CI run can publish images, configure these settings under the GitHub repository's **Settings → Secrets and variables → Actions**:
+### Continuous delivery (`cd.yml`)
 
-| Name | Type | Value |
+The CD workflow starts after the `CI` workflow completes. It proceeds only when CI succeeded for a push to this repository's `main` branch. It:
+1. Authenticates to AWS using GitHub Actions OIDC.
+2. Builds and pushes backend and frontend images to Amazon ECR, tagged with the source commit SHA.
+3. Deploys the backend and frontend containers to their EC2 instances through AWS Systems Manager Run Command (SSM).
+4. Waits for container health checks and attempts rollback to the previous container if a new container fails its health check.
+5. Reports the deployed image references in the GitHub Actions run summary.
+
+### GitHub configuration
+
+Configure these settings under **Settings → Secrets and variables → Actions**:
+
+| Name | Type | Purpose |
 |---|---|---|
-| `AWS_ROLE_TO_ASSUME` | Secret | ARN of an AWS IAM role configured to trust this repository's GitHub Actions OIDC identity |
-| `AWS_REGION` | Variable | AWS region where your ECR repositories exist |
-| `ECR_BACKEND_REPOSITORY` | Variable | Name of your existing ECR repository for the backend image |
-| `ECR_FRONTEND_REPOSITORY` | Variable | Name of your existing ECR repository for the frontend image |
+| `AWS_ROLE_TO_ASSUME` | Secret | ARN of the IAM role trusted for this repository's GitHub OIDC identity |
+| `AWS_REGION` | Variable | AWS Region containing the ECR repositories |
+| `ECR_BACKEND_REPOSITORY` | Variable | Backend ECR repository name |
+| `ECR_FRONTEND_REPOSITORY` | Variable | Frontend ECR repository name |
 
-The workflow uses OIDC and does not need long-lived AWS access keys. In AWS, create/configure the GitHub Actions OIDC provider if it is not already present, then create an IAM role whose trust policy is restricted to this repository and the `main` branch. Grant that role permission to obtain an ECR authorization token and push images to the two ECR repositories you create. The workflows do not create AWS resources or select repository names for you; missing GitHub settings, IAM permissions, or ECR repositories cause publishing to fail with an error.
+The AWS IAM role trust policy should be restricted to this repository and the intended branch. The role needs the permissions required to authenticate to ECR and push the two images. EC2 instance roles provide the permissions required by the instances to retrieve images and operate with SSM. Do not store AWS access keys, database passwords or application secrets in the repository.
 
-ECR publishing pipeline configured.
+### Verify a deployment
 
-### Test the workflows
+1. Push a change to `main`.
+2. Open the repository's **Actions** tab and confirm the CI workflow succeeds.
+3. Confirm the CD workflow runs after CI.
+4. Check that both image-publishing steps succeed and that the SSM deployment steps report successful container health checks.
+5. Open the application and verify the frontend and API are responding.
 
-1. Push a commit to `main`, or open a pull request targeting `main`.
-2. In GitHub, open the repository's **Actions** tab and inspect the `CI` run. CI must pass before the image-publishing workflow runs.
-3. For a successful push to `main`, inspect `CD - Publish images to Amazon ECR`. When AWS settings are configured, its summary lists the two image URIs and commit-SHA tags.
-4. Pull-request runs and failed CI runs do not publish images. EC2 deployment is intentionally not implemented; add it only after the target AWS infrastructure and deployment method are defined.
+A green workflow run is useful evidence, but it does not replace checking application behavior after deployment.
